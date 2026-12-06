@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content="Tailor the words, keep the resume. Upload a Word resume, paste a job description, review edits and export to DOCX or PDF." />
   <title>ResumeFit — Your format. Better match.</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261205-application-email" />
 </head>
 <body>
   <div class="site-shell">
@@ -55,6 +55,11 @@
             <div class="jd-footer"><span id="jdCount">0 characters</span><span>Minimum 50 characters</span></div>
           </div>
         </div>
+        <div class="application-email-field">
+          <label for="applicationEmail">Application email <span>Optional</span></label>
+          <input id="applicationEmail" type="email" maxlength="254" autocomplete="email" placeholder="your.other.email@example.com" aria-describedby="applicationEmailHint" />
+          <p id="applicationEmailHint">Use a different email for this application. It replaces the existing contact email in your tailored resume and cover letter. Leave blank to keep the original.</p>
+        </div>
         <div class="form-footer"><div class="privacy-notice"><svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span>Files are stored temporarily. AI mode sends resume text and the JD to your configured AI provider.</span></div><button id="analyzeBtn" class="btn btn-primary" disabled>✧ Tailor Resume <span>→</span></button></div>
         <div id="mainNotice" class="notice" hidden role="alert"></div>
       </section>
@@ -64,6 +69,7 @@
         <div class="summary-strip"><div class="filename-row"><div class="doc-icon">W</div><div><strong id="workingFilename">resume.docx</strong><div class="muted">Your original file stays unchanged</div></div></div><div class="counts"><span><strong id="totalLines">0</strong> editable lines</span><span><strong id="acceptedLines">0</strong> selected edits</span></div><button id="restartBtn" class="btn btn-quiet">Start over</button></div>
         <div class="editor-actions"><div><h3 id="resultTitle">JD tailoring result</h3><p>AI updates only the summary, skills and experience/project bullets when supported by your resume. Approved changes are selected for export; uncheck anything you want to keep original.</p></div></div>
         <div id="editorNotice" class="notice" hidden role="alert"></div>
+        <div id="applicationEmailNotice" class="notice" hidden role="status"></div>
         <section id="changeReport" class="change-report" hidden aria-labelledby="changeReportTitle">
           <div class="change-report-head">
             <div><span class="change-report-eyebrow">TRANSPARENT EDIT REPORT</span><h3 id="changeReportTitle">What changed and why</h3><p id="changeReportSummary">Every entry below reflects a real suggestion, not a generated match score.</p></div>
@@ -85,6 +91,7 @@
           <div class="letter-header"><div><h2 id="coverLetterTitle">A cover letter for this job, too.</h2><p>Uses the same JD and your selected resume edits. AI drafts the letter; you review and customize it before downloading.</p></div></div>
           <div class="letter-fields"><label>Company name (optional)<input id="letterCompany" type="text" maxlength="100" placeholder="e.g. Confido" autocomplete="organization" /></label><label>Position title (optional)<input id="letterRole" type="text" maxlength="120" placeholder="e.g. Senior Software Engineer" /></label></div>
           <button id="generateLetterBtn" class="btn btn-dark">✧ Generate matching cover letter <span>→</span></button>
+          <p id="letterEmailNote" class="application-email-note" hidden></p>
           <div id="letterNotice" class="notice" hidden role="status"></div>
           <div id="letterResult" class="letter-result" hidden>
             <label for="letterText">Your draft — edit anything before submitting</label>
@@ -98,6 +105,6 @@
       <footer><span>ResumeFit <span class="muted">/ Format-first editor</span></span><span>Your facts stay yours. Review every edit before applying.</span></footer>
     </main>
   </div>
-  <script src="/static/app.js?v=20261028-one-click"></script>
+  <script src="/static/app.js?v=20261205-application-email"></script>
 </body>
 </html>

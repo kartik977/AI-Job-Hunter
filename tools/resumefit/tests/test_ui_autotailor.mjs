@@ -25,7 +25,7 @@ class Element {
   querySelector(){return new Element('iframe');}
 }
 
-async function runApp(suggestions, {pdfEnabled=false, details=null, failPreview=false}={}){
+async function runApp(suggestions, {pdfEnabled=false, details=null, failPreview=false, applicationEmail=''}={}){
   const nodes=new Map();
   const get=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
   const calls=[];
@@ -36,6 +36,8 @@ async function runApp(suggestions, {pdfEnabled=false, details=null, failPreview=
     {id:'p2',category:'skills',original:'Java | Python | SQL | AWS',editable_original:'Java | Python | SQL | AWS'},
   ];
   get('resumeFile').files=[{name:'resume.docx',size:1200}];
+  get('applicationEmail').value=applicationEmail;
+  const formFields={};
   get('jd').value='Build secure banking backend APIs in Java for payment processing and integrations.';
   get('analyzeBtn').textContent='✧ Tailor Resume →';
   get('previewToggle').textContent='Show original ↩';
@@ -48,7 +50,7 @@ async function runApp(suggestions, {pdfEnabled=false, details=null, failPreview=
     calls.push(url);
     if(url==='/api/analyze')return {ok:true,json:async()=>({
       session_id:'session123',filename:'resume.docx',candidates,pdf_enabled:pdfEnabled,
-      ai_enabled:true,ai_provider:'groq',
+      ai_enabled:true,ai_provider:'groq',application_email:applicationEmail,original_contact_email:applicationEmail?'alex@example.com':'',
     })};
     if(url==='/api/tailor'){
       if(suggestions instanceof Error)return {ok:false,json:async()=>({detail:suggestions.message})};
@@ -68,11 +70,11 @@ async function runApp(suggestions, {pdfEnabled=false, details=null, failPreview=
     }
     throw Error('Unexpected request '+url);
   };
-  class FormData{append(){}}
+  class FormData{append(key,value){formFields[key]=value;}}
   vm.runInNewContext(app,{document,fetch,FormData,console,setTimeout,clearTimeout,
     Blob,URL,window:{scrollTo(){}}},{filename:'app.js'});
   await get('analyzeBtn').listeners.click();
-  return {get,calls,original,tailored};
+  return {get,calls,original,tailored,formFields};
 }
 
 test('one Tailor Resume click performs analyze, AI tailoring and change report',async()=>{
@@ -118,7 +120,7 @@ test('no AI suggestions means no deceptive tailored resume or no-op score',async
   assert.equal(r.get('changeReportList').children[0].textContent.startsWith('No evidence-supported'),true);
   assert.equal(r.get('resultTitle').textContent,'No evidence-supported changes found');
   assert.equal(r.get('previewTitle').textContent,'Original format preview');
-  assert.match(r.get('editorNotice').textContent,/No evidence-supported JD edits/);
+  assert.match(r.get('editorNotice').textContent,/No evidence-supported JD content edits/);
   assert.equal(r.get('previewFrame').children.length,0);
   for(const card of r.get('lineList').children){
     assert.equal(card.children[3].children[0].textContent,'UNCHANGED — NO AI SUGGESTION');
@@ -141,4 +143,14 @@ test('PDF preview failure leaves actual selected edits available for DOCX export
   assert.equal(r.get('acceptedLines').textContent,1);
   assert.match(r.get('editorNotice').textContent,/PDF preview failed/);
   assert.equal(r.get('changeReportList').children.length,1);
+});
+
+
+test('optional application email is sent during upload and shared with cover letter',async()=>{
+  const r=await runApp({}, {applicationEmail:'jobs+2026@example.com',pdfEnabled:true});
+  assert.equal(r.formFields.application_email,'jobs+2026@example.com');
+  assert.match(r.get('applicationEmailNotice').textContent,/jobs\+2026@example\.com/);
+  assert.equal(r.get('letterEmailNote').textContent,'Cover letter contact email: jobs+2026@example.com');
+  assert.equal(r.get('applicationEmail').disabled,true);
+  assert.deepEqual(r.calls,['/api/analyze','/api/tailor','/api/preview-tailored']);
 });

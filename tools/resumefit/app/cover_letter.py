@@ -112,7 +112,8 @@ def generate(resume_text: str, jd: str, company: str = '', role: str = '') -> st
     return '\n\n'.join([greeting, *paragraphs, f'Sincerely,\n{applicant_name or "[Your Name]"}'])
 
 
-def make_docx(path, letter_text: str, resume_text: str, company: str = '', role: str = '') -> None:
+def make_docx(path, letter_text: str, resume_text: str, company: str = '', role: str = '', *,
+              application_email: str = '') -> None:
     """Create a readable, editable one-page-style Word letter for PDF conversion."""
     if not 50 <= len(letter_text.strip()) <= 8000:
         raise ValueError('Cover letter text must be between 50 and 8,000 characters.')
@@ -130,6 +131,8 @@ def make_docx(path, letter_text: str, resume_text: str, company: str = '', role:
     normal.paragraph_format.line_spacing = 1.16
 
     name, email = _contact(resume_text)
+    if application_email:
+        email = application_email
     if name:
         heading = doc.add_paragraph()
         heading.style = normal

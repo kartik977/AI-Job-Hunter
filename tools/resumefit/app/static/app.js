@@ -1,4 +1,4 @@
-const state = {session: null, candidates: [], edits: {}, filter: 'all', originalName: '', pdfEnabled: true, previewEdited: false, previewBlob: null, previewStale: false, suggestionsGenerated: false, changeDetails: {}};
+const state = {session: null, candidates: [], edits: {}, filter: 'all', originalName: '', pdfEnabled: true, previewEdited: false, previewBlob: null, previewStale: false, suggestionsGenerated: false, changeDetails: {}, applicationEmail: '', originalContactEmail: ''};
 const $ = id => document.getElementById(id);
 const fileInput = $('resumeFile'), jdField = $('jd');
 const notice = (el, message, kind = '') => {el.hidden = !message; el.textContent = message || ''; el.className = 'notice' + (kind ? ' ' + kind : '');};
@@ -59,17 +59,27 @@ function renderChangeReport(){
  }
  $('changeReportCount').textContent=included+' included';
  $('changeReportSummary').textContent=included+' genuine edits selected for export'+(excluded?' · '+excluded+' excluded':'')+'. No ATS percentage or fake match claims.';
- if(!included&&!excluded)list.append(make('p','change-empty','No evidence-supported changes were generated. Your original resume remains untouched.'));
+ if(!included&&!excluded)list.append(make('p','change-empty','No evidence-supported JD content changes were generated. The uploaded source remains untouched.'));
 }
 
 
 function fileName() { return state.originalName || 'resume.docx'; }
 async function analyze() {
- const f=fileInput.files[0]; if(!f)return;const btn=$('analyzeBtn');setBusy(btn,true,'Reading document & tailoring…');notice($('mainNotice'),'');
+ const f=fileInput.files[0]; if(!f)return;
+ const email=$('applicationEmail').value.trim();
+ if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){notice($('mainNotice'),'Enter a valid application email address, or leave it blank.','error');return;}
+ const btn=$('analyzeBtn');setBusy(btn,true,'Reading document & tailoring…');notice($('mainNotice'),'');
  try {
-  const body=new FormData();body.append('file',f);
+  const body=new FormData();body.append('file',f);body.append('application_email',email);
   const result=await jsonFetch('/api/analyze',{method:'POST',body});
   state.session=result.session_id;state.candidates=result.candidates;state.originalName=result.filename;state.pdfEnabled=result.pdf_enabled;
+  state.applicationEmail=result.application_email||'';state.originalContactEmail=result.original_contact_email||'';
+  $('applicationEmail').disabled=true;
+  const changedEmail=state.applicationEmail&&state.applicationEmail!==state.originalContactEmail;
+  notice($('applicationEmailNotice'),changedEmail?'Application contact email: '+state.originalContactEmail+' → '+state.applicationEmail+'. Applies to both resume and cover letter downloads.':'');
+  $('letterEmailNote').hidden=!state.applicationEmail;
+  $('letterEmailNote').textContent=state.applicationEmail?'Cover letter contact email: '+state.applicationEmail:'';
+  $('pdfBtn').disabled=!state.pdfEnabled;$('previewToggle').disabled=!state.pdfEnabled;
   state.edits={};state.changeDetails={};state.suggestionsGenerated=false;state.previewEdited=false;state.previewStale=false;
   $('changeReport').hidden=true;$('resultTitle').textContent='Finding JD connections…';
   $('previewTitle').textContent='Original format preview';
@@ -81,7 +91,8 @@ async function analyze() {
   if (state.pdfEnabled){const iframe=document.createElement('iframe');iframe.title='Preview of original resume';iframe.src='/api/preview/'+encodeURIComponent(state.session);$('previewFrame').replaceChildren(iframe);}else{$('previewFrame').textContent='PDF preview requires LibreOffice. DOCX editing is still available.';$('pdfBtn').disabled=true;$('previewToggle').disabled=true;}
   if(!result.ai_enabled) {
    $('resultTitle').textContent='Tailoring unavailable — original resume only';
-   notice($('editorNotice'),'AI is not configured. The original resume was read but has NOT been tailored. Configure GROQ_API_KEY in Render, or manually edit permitted text.','warning');
+   notice($('editorNotice'),'AI is not configured. No JD content edits were generated. Any requested contact email replacement will still apply to downloads.','warning');
+   if(changedEmail&&state.pdfEnabled)await togglePreview(true);
   }else{
    btn.textContent='Tailoring resume to JD…';
    await generateSuggestions();
@@ -151,7 +162,8 @@ async function generateSuggestions(){
   const total=summary+skills+bullets;
   if(!total){
    $('resultTitle').textContent='No evidence-supported changes found';
-   notice($('editorNotice'),'No evidence-supported JD edits were produced. The original resume remains unchanged; no tailored file is being claimed. '+(result.warnings||[]).join(' '),'warning');
+   notice($('editorNotice'),'No evidence-supported JD content edits were produced. Your requested contact email, if provided, still applies to downloads. '+(result.warnings||[]).join(' '),'warning');
+   if(state.applicationEmail&&state.applicationEmail!==state.originalContactEmail&&state.pdfEnabled)await togglePreview(true);
    return;
   }
   $('resultTitle').textContent='Your tailored resume is ready for review';
@@ -177,7 +189,7 @@ async function download(format){if(!state.session)return;const btn=format==='pdf
  const blob=await response.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=fileName().replace(/\.docx$/i,'')+'_Tailored.'+format;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
  }catch(e){notice($('editorNotice'),e.message,'error');window.scrollTo({top:$('editor-section').offsetTop,behavior:'smooth'});}finally{setBusy(btn,false);}}
 $('docxBtn').addEventListener('click',()=>download('docx'));$('pdfBtn').addEventListener('click',()=>download('pdf'));
-$('restartBtn').addEventListener('click',async()=>{letterDraftSource=null;$('letterResult').hidden=true;letterText.value='';notice($('letterNotice'),'');if(state.session)try{await fetch('/api/session/'+state.session,{method:'DELETE'});}catch(_){}state.session=null;state.candidates=[];state.edits={};state.changeDetails={};state.suggestionsGenerated=false;state.previewStale=false;$('changeReport').hidden=true;$('editor-section').hidden=true;fileInput.value='';$('dropTitle').textContent='Drop your resume here';$('dropHint').textContent='or click to browse your files';updateReady();$('upload-section').scrollIntoView({behavior:'smooth',block:'start'});});
+$('restartBtn').addEventListener('click',async()=>{letterDraftSource=null;$('letterResult').hidden=true;letterText.value='';notice($('letterNotice'),'');if(state.session)try{await fetch('/api/session/'+state.session,{method:'DELETE'});}catch(_){}state.session=null;state.candidates=[];state.edits={};state.changeDetails={};state.suggestionsGenerated=false;state.previewStale=false;state.applicationEmail='';state.originalContactEmail='';$('applicationEmail').disabled=false;$('applicationEmail').value='';$('applicationEmailNotice').hidden=true;$('letterEmailNote').hidden=true;$('changeReport').hidden=true;$('editor-section').hidden=true;fileInput.value='';$('dropTitle').textContent='Drop your resume here';$('dropHint').textContent='or click to browse your files';updateReady();$('upload-section').scrollIntoView({behavior:'smooth',block:'start'});});
 updateReady();
 
 async function togglePreview(forceTailored=false){

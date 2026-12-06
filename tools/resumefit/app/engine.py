@@ -12,11 +12,13 @@ from difflib import SequenceMatcher
 from io import BytesIO
 import re
 import zipfile
+from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any
 
 from docx import Document
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.enum.style import WD_STYLE_TYPE
 
 HEADINGS: dict[str, str] = {
@@ -263,8 +265,140 @@ def _patch_text(p: Any, replacement: str) -> None:
             node.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
 
 
+
+# The optional application email is a user-authorized contact edit, separate
+# from the AI candidate whitelist. Do not search/replace the whole resume.
+EMAIL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9.!#$%&'*+/=?^_" + "\x60" + r"{|}~-])"
+    r"[A-Za-z0-9.!#$%&'*+/=?^_" + "\x60" + r"{|}~-]+@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+"
+    r"[A-Za-z]{2,63}(?![A-Za-z0-9-])"
+)
+
+
+def validate_application_email(value: str) -> str:
+    value = value.strip()
+    if not value:
+        return ''
+    if len(value) > 254 or not EMAIL_PATTERN.fullmatch(value):
+        raise ValueError('Enter a valid application email address, or leave it blank.')
+    local = value.rsplit('@', 1)[0]
+    if len(local) > 64 or local.startswith('.') or local.endswith('.') or '..' in local:
+        raise ValueError('Enter a valid application email address, or leave it blank.')
+    return value
+
+
+def _contact_paragraphs(doc: Document):
+    # Restrict body edits to the introductory contact block. Section content,
+    # reference contacts, work bullets and unrelated addresses are protected.
+    for paragraph in _paragraphs(doc)[:16]:
+        value = _text(paragraph).strip()
+        if _heading(value) or INLINE_HEAD.match(value) or ACTIVITY.match(value):
+            break
+        yield doc.part, paragraph
+    # Existing header/footer parts only; do not create new sections or parts.
+    for rel in doc.part.rels.values():
+        if rel.reltype in (RT.HEADER, RT.FOOTER) and not rel.is_external:
+            part = rel.target_part
+            for paragraph in part.element.xpath('.//w:p'):
+                yield part, paragraph
+
+
+def _mail_link_address(part, link) -> str:
+    rid = link.get(qn('r:id'))
+    if not rid or rid not in part.rels:
+        return ''
+    rel = part.rels[rid]
+    target = rel.target_ref
+    if rel.reltype == RT.HYPERLINK and rel.is_external and target.lower().startswith('mailto:'):
+        email = unquote(target[7:].split('?', 1)[0])
+        return email if EMAIL_PATTERN.fullmatch(email) else ''
+    return ''
+
+
+def _contact_text(paragraph):
+    chunks, spans = [], []
+    offset = 0
+    for node in paragraph.xpath('.//w:t | .//w:tab | .//w:br | .//w:cr'):
+        value = (node.text or '') if node.tag == qn('w:t') else ' '
+        if node.tag == qn('w:t'):
+            spans.append((offset, offset + len(value), node))
+        chunks.append(value)
+        offset += len(value)
+    return ''.join(chunks), spans
+
+
+def _contact_addresses(doc: Document) -> dict[str, str]:
+    values = {}
+    for part, paragraph in _contact_paragraphs(doc):
+        for match in EMAIL_PATTERN.finditer(_contact_text(paragraph)[0]):
+            values.setdefault(match.group().casefold(), match.group())
+        for link in paragraph.xpath('.//w:hyperlink'):
+            address = _mail_link_address(part, link)
+            if address:
+                values.setdefault(address.casefold(), address)
+    return values
+
+
+def application_contact_email(doc: Document, override: str) -> str:
+    """Identify a unique existing contact email before allowing an override."""
+    if not validate_application_email(override):
+        return ''
+    addresses = _contact_addresses(doc)
+    if len(addresses) != 1:
+        raise ValueError(
+            'Could not identify a single existing contact email in the resume header. '
+            'Keep one applicant email in the contact block, or leave Application email blank.'
+        )
+    return next(iter(addresses.values()))
+
+
+def _replace_email_text(paragraph, old: str, new: str) -> None:
+    text, spans = _contact_text(paragraph)
+    matches = [m for m in EMAIL_PATTERN.finditer(text)
+               if m.group().casefold() == old.casefold()]
+    if not matches:
+        return
+    if paragraph.xpath('.//w:fldChar | .//w:instrText | .//w:fldSimple'):
+        raise ValueError('The contact email uses a Word field. Convert it to ordinary text or a hyperlink before replacing it.')
+    # Change only matched characters. Preserve every existing run, surrounding
+    # text, formatting and paragraph property, including split email runs.
+    for match in reversed(matches):
+        touched = [(a, b, node) for a, b, node in spans
+                   if a < match.end() and b > match.start()]
+        for i, (a, b, node) in enumerate(touched):
+            value = node.text or ''
+            left = max(0, match.start() - a)
+            right = min(b - a, match.end() - a)
+            node.text = value[:left] + (new if i == 0 else '') + value[right:]
+            if node.text[:1].isspace() or node.text[-1:].isspace():
+                node.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+
+
+def replace_application_email(doc: Document, override: str) -> str:
+    new = validate_application_email(override)
+    if not new:
+        return ''
+    old = application_contact_email(doc, new)
+    if old == new:
+        return old
+    for part, paragraph in _contact_paragraphs(doc):
+        _replace_email_text(paragraph, old, new)
+        for link in paragraph.xpath('.//w:hyperlink'):
+            if _mail_link_address(part, link).casefold() == old.casefold():
+                old_rid = link.get(qn('r:id'))
+                old_target = part.rels[old_rid].target_ref
+                suffix = '?' + old_target.split('?', 1)[1] if '?' in old_target else ''
+                # A new relationship avoids changing links in protected content.
+                link.set(qn('r:id'), part.relate_to(
+                    'mailto:' + quote(new, safe='@.+_-') + suffix, RT.HYPERLINK, is_external=True))
+                if not any(node.get(qn('r:id')) == old_rid for node in part.element.iter()):
+                    del part.rels[old_rid]
+    return old
+
+
 def edit_docx(source: Path, destination: Path, selections: dict[str, str],
-              candidates: list[Candidate] | None = None) -> None:
+              candidates: list[Candidate] | None = None, *, application_email: str = '') -> None:
     doc = Document(str(source))
     if candidates is None:
         candidates = find_candidates(doc)
@@ -287,6 +421,8 @@ def edit_docx(source: Path, destination: Path, selections: dict[str, str],
             raise ValueError(f'Line {key} no longer matches the uploaded file.')
         # Preserve explicit, literal bullet characters or inline section labels.
         _patch_text(paragraphs[cand.index], cand.locked_prefix + user_replacement.strip())
+    if application_email:
+        replace_application_email(doc, application_email)
     destination.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(destination))
 
