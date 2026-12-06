@@ -17,7 +17,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .engine import Candidate, edit_docx, find_candidates, serialize_candidates, validate_docx
+from .engine import (Candidate, edit_docx, find_candidates, serialize_candidates, validate_docx,
+                     validate_application_email, application_contact_email, replace_application_email)
 from .ai import suggest, active_provider
 from .access import access_response
 from .jd import focus_requirements
@@ -142,7 +143,11 @@ def health():
 
 
 @app.post('/api/analyze')
-async def analyze(file: UploadFile = File(...)):
+async def analyze(file: UploadFile = File(...), application_email: str = Form(default='', max_length=254)):
+    try:
+        application_email = validate_application_email(application_email)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     filename = file.filename or ''
     if Path(filename).suffix.lower() != '.docx':
         raise HTTPException(400, 'For same-format editing, upload the original .docx. PDF-only files cannot be reliably rewritten with identical formatting.')
@@ -160,12 +165,19 @@ async def analyze(file: UploadFile = File(...)):
     (session / 'source.docx').write_bytes(raw)
     try:
         doc = Document(str(session / 'source.docx'))
+        original_email = application_contact_email(doc, application_email) if application_email else ''
+        if application_email:
+            # Validate the exact operation on an in-memory copy before accepting
+            # the upload; source.docx is always kept byte-for-byte unchanged.
+            replace_application_email(doc, application_email)
+            doc = Document(str(session / 'source.docx'))
         candidates = find_candidates(doc)
         if not candidates:
             raise ValueError('No summary, skills or editable bullet paragraphs were identified. The document may be scanned or use unusual formatting.')
         body_text = '\n'.join(''.join(t.text or '' for t in p.xpath('.//w:t')) for p in doc.element.body.xpath('.//w:p'))
         data = {'original_filename': filename, 'candidates': serialize_candidates(candidates),
-                'full_resume_text': body_text}
+                'full_resume_text': body_text, 'application_email': application_email,
+                'original_contact_email': original_email}
         (session / 'data.json').write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
     except Exception as exc:
         shutil.rmtree(session, ignore_errors=True)
@@ -174,6 +186,7 @@ async def analyze(file: UploadFile = File(...)):
         raise HTTPException(422, f'Could not read this Word document: {exc}') from exc
     return {
         'session_id': uid, 'filename': filename, 'candidates': serialize_candidates(candidates),
+        'application_email': application_email, 'original_contact_email': original_email,
         'ai_enabled': active_provider() != 'local', 'ai_provider': active_provider(),
         'pdf_enabled': bool(shutil.which('soffice') or shutil.which('libreoffice')),
     }
@@ -240,7 +253,8 @@ def _cover_resume_text(session: Path, lines: list[EditLine]) -> str:
     docx_path = session / 'cover_evidence.docx'
     try:
         edit_docx(session / 'source.docx', docx_path, selections,
-                  [Candidate(**item) for item in data['candidates']])
+                  [Candidate(**item) for item in data['candidates']],
+                  application_email=data.get('application_email', ''))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     doc = Document(docx_path)
@@ -269,7 +283,8 @@ def cover_letter(req: CoverLetterRequest):
             raise HTTPException(422, str(exc)) from exc
         logger.warning('Cover letter generation failed: %s', type(exc).__name__)
         raise HTTPException(502, 'Cover letter generation failed. Please try again.') from exc
-    return {'letter_text': letter, 'provider': active_provider()}
+    return {'letter_text': letter, 'provider': active_provider(),
+            'application_email': _source_data(session).get('application_email', '')}
 
 
 @app.post('/api/cover-letter/export')
@@ -277,10 +292,12 @@ def export_cover_letter(req: CoverLetterExportRequest):
     session = _require_session(req.session_id)
     if req.output_format not in ('docx', 'pdf'):
         raise HTTPException(400, 'Choose DOCX or PDF output.')
-    evidence = _source_data(session)['full_resume_text']
+    data = _source_data(session)
+    evidence = data['full_resume_text']
     docx_path = session / 'matching_cover_letter.docx'
     try:
-        make_cover_docx(docx_path, req.letter_text, evidence, req.company, req.role)
+        make_cover_docx(docx_path, req.letter_text, evidence, req.company, req.role,
+                        application_email=data.get('application_email', ''))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     safe_company = re.sub(r'[^a-zA-Z0-9_-]+', '_', req.company.strip()).strip('_')[:40] or 'Job'
@@ -306,7 +323,8 @@ def export(req: ExportRequest):
     output_docx = path / 'tailored.docx'
     try:
         edit_docx(path / 'source.docx', output_docx, selections,
-                  [Candidate(**item) for item in data['candidates']])
+                  [Candidate(**item) for item in data['candidates']],
+                  application_email=data.get('application_email', ''))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     original_stem = Path(data['original_filename']).stem[:65]
@@ -328,7 +346,8 @@ def preview_tailored(req: ExportRequest):
     document_path = path / 'preview_tailored.docx'
     try:
         edit_docx(path / 'source.docx', document_path, selections,
-                  [Candidate(**item) for item in data['candidates']])
+                  [Candidate(**item) for item in data['candidates']],
+                  application_email=data.get('application_email', ''))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     pdf = _pdf_for_docx(document_path, path / 'preview_tailored.pdf')
