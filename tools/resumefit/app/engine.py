@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from io import BytesIO
 import re
 import zipfile
+from urllib.parse import quote, unquote
 from pathlib import Path
 from typing import Any
 
@@ -310,15 +311,27 @@ def _mail_link_address(part, link) -> str:
     rel = part.rels[rid]
     target = rel.target_ref
     if rel.reltype == RT.HYPERLINK and rel.is_external and target.lower().startswith('mailto:'):
-        email = target[7:].split('?', 1)[0]
+        email = unquote(target[7:].split('?', 1)[0])
         return email if EMAIL_PATTERN.fullmatch(email) else ''
     return ''
+
+
+def _contact_text(paragraph):
+    chunks, spans = [], []
+    offset = 0
+    for node in paragraph.xpath('.//w:t | .//w:tab | .//w:br | .//w:cr'):
+        value = (node.text or '') if node.tag == qn('w:t') else ' '
+        if node.tag == qn('w:t'):
+            spans.append((offset, offset + len(value), node))
+        chunks.append(value)
+        offset += len(value)
+    return ''.join(chunks), spans
 
 
 def _contact_addresses(doc: Document) -> dict[str, str]:
     values = {}
     for part, paragraph in _contact_paragraphs(doc):
-        for match in EMAIL_PATTERN.finditer(_text(paragraph)):
+        for match in EMAIL_PATTERN.finditer(_contact_text(paragraph)[0]):
             values.setdefault(match.group().casefold(), match.group())
         for link in paragraph.xpath('.//w:hyperlink'):
             address = _mail_link_address(part, link)
@@ -341,8 +354,7 @@ def application_contact_email(doc: Document, override: str) -> str:
 
 
 def _replace_email_text(paragraph, old: str, new: str) -> None:
-    nodes = _text_elements(paragraph)
-    text = ''.join(node.text or '' for node in nodes)
+    text, spans = _contact_text(paragraph)
     matches = [m for m in EMAIL_PATTERN.finditer(text)
                if m.group().casefold() == old.casefold()]
     if not matches:
@@ -351,12 +363,6 @@ def _replace_email_text(paragraph, old: str, new: str) -> None:
         raise ValueError('The contact email uses a Word field. Convert it to ordinary text or a hyperlink before replacing it.')
     # Change only matched characters. Preserve every existing run, surrounding
     # text, formatting and paragraph property, including split email runs.
-    spans = []
-    offset = 0
-    for node in nodes:
-        end = offset + len(node.text or '')
-        spans.append((offset, end, node))
-        offset = end
     for match in reversed(matches):
         touched = [(a, b, node) for a, b, node in spans
                    if a < match.end() and b > match.start()]
@@ -380,11 +386,14 @@ def replace_application_email(doc: Document, override: str) -> str:
         _replace_email_text(paragraph, old, new)
         for link in paragraph.xpath('.//w:hyperlink'):
             if _mail_link_address(part, link).casefold() == old.casefold():
-                old_target = part.rels[link.get(qn('r:id'))].target_ref
+                old_rid = link.get(qn('r:id'))
+                old_target = part.rels[old_rid].target_ref
                 suffix = '?' + old_target.split('?', 1)[1] if '?' in old_target else ''
                 # A new relationship avoids changing links in protected content.
                 link.set(qn('r:id'), part.relate_to(
-                    'mailto:' + new + suffix, RT.HYPERLINK, is_external=True))
+                    'mailto:' + quote(new, safe='@.+_-') + suffix, RT.HYPERLINK, is_external=True))
+                if not any(node.get(qn('r:id')) == old_rid for node in part.element.iter()):
+                    del part.rels[old_rid]
     return old
 
 

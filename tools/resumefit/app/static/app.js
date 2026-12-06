@@ -59,7 +59,7 @@ function renderChangeReport(){
  }
  $('changeReportCount').textContent=included+' included';
  $('changeReportSummary').textContent=included+' genuine edits selected for export'+(excluded?' · '+excluded+' excluded':'')+'. No ATS percentage or fake match claims.';
- if(!included&&!excluded)list.append(make('p','change-empty','No evidence-supported changes were generated. Your original resume remains untouched.'));
+ if(!included&&!excluded)list.append(make('p','change-empty','No evidence-supported JD content changes were generated. The uploaded source remains untouched.'));
 }
 
 
